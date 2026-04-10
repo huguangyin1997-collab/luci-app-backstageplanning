@@ -1,0 +1,635 @@
+<%+header%>
+<style>
+:root {
+    --primary: #2c3e50;
+    --success: #27ae60;
+    --danger: #e74c3c;
+    --warning: #f39c12;
+    --info: #3498db;
+}
+
+.container {
+    max-width: 800px;
+    margin: 0 auto;
+    padding: 20px;
+}
+
+.card {
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+    margin-bottom: 20px;
+    overflow: hidden;
+}
+
+.card-header {
+    background: var(--primary);
+    color: white;
+    padding: 15px 20px;
+    font-size: 18px;
+    font-weight: bold;
+}
+
+.card-body {
+    padding: 20px;
+}
+
+.form-group {
+    margin-bottom: 15px;
+}
+
+.form-group label {
+    display: block;
+    margin-bottom: 5px;
+    font-weight: bold;
+    color: #333;
+}
+
+.form-group input {
+    width: 100%;
+    padding: 10px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    font-size: 14px;
+}
+
+.form-group input:focus {
+    outline: none;
+    border-color: var(--info);
+}
+
+.btn {
+    padding: 10px 20px;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 14px;
+    transition: all 0.3s;
+}
+
+.btn-primary {
+    background: var(--info);
+    color: white;
+}
+
+.btn-primary:hover {
+    background: #2980b9;
+}
+
+.btn-success {
+    background: var(--success);
+    color: white;
+}
+
+.btn-success:hover {
+    background: #219a52;
+}
+
+.btn-danger {
+    background: var(--danger);
+    color: white;
+}
+
+.btn-danger:hover {
+    background: #c0392b;
+}
+
+.btn-warning {
+    background: var(--warning);
+    color: white;
+}
+
+.btn-warning:hover {
+    background: #e67e22;
+}
+
+.btn-group {
+    display: flex;
+    gap: 10px;
+    margin-top: 20px;
+}
+
+.btn-group .btn {
+    flex: 1;
+}
+
+.current-info {
+    background: #f8f9fa;
+    padding: 15px;
+    border-radius: 4px;
+    margin-bottom: 20px;
+    border-left: 4px solid var(--info);
+}
+
+.current-info p {
+    margin: 5px 0;
+}
+
+.current-info strong {
+    color: var(--primary);
+}
+
+.current-info .static-badge {
+    display: inline-block;
+    background: var(--success);
+    color: white;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    margin-left: 10px;
+}
+
+.message {
+    padding: 10px 15px;
+    border-radius: 4px;
+    margin-bottom: 15px;
+    display: none;
+}
+
+.message-success {
+    background: #d4edda;
+    color: #155724;
+    border: 1px solid #c3e6cb;
+}
+
+.message-error {
+    background: #f8d7da;
+    color: #721c24;
+    border: 1px solid #f5c6cb;
+}
+
+.message-info {
+    background: #d1ecf1;
+    color: #0c5460;
+    border: 1px solid #bee5eb;
+}
+
+.loading {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0,0,0,0.5);
+    z-index: 9999;
+    justify-content: center;
+    align-items: center;
+}
+
+.spinner {
+    width: 50px;
+    height: 50px;
+    border: 5px solid #f3f3f3;
+    border-top: 5px solid var(--info);
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+.info-text {
+    font-size: 12px;
+    color: #666;
+    margin-top: 5px;
+}
+
+.dns-group {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+}
+
+.command-note {
+    background: #fff3cd;
+    border-left: 4px solid var(--warning);
+    padding: 10px;
+    margin-top: 15px;
+    font-size: 12px;
+    color: #856404;
+}
+</style>
+
+<div class="container">
+    <div id="message" class="message"></div>
+    
+    <!-- 1. 更改静态IP地址和DNS -->
+    <div class="card">
+        <div class="card-header">🌐 更改静态IP地址和DNS</div>
+        <div class="card-body">
+            <div class="current-info" id="current_ip_info">
+                加载中...
+            </div>
+            <div class="form-group">
+                <label>静态IP地址</label>
+                <input type="text" id="new_ip" placeholder="例如: 172.16.1.233" autocomplete="off">
+                <div class="info-text">LAN口的静态IP地址</div>
+            </div>
+            <div class="form-group">
+                <label>子网掩码</label>
+                <input type="text" id="netmask" placeholder="例如: 255.255.255.0" value="255.255.255.0" autocomplete="off">
+            </div>
+            <div class="form-group">
+                <label>网关</label>
+                <input type="text" id="gateway" placeholder="例如: 172.16.1.254" autocomplete="off">
+                <div class="info-text">可选，留空则不修改网关</div>
+            </div>
+            <div class="form-group">
+                <label>DNS服务器</label>
+                <div class="dns-group">
+                    <input type="text" id="dns1" placeholder="首选DNS (如: 223.5.5.5)" autocomplete="off">
+                    <input type="text" id="dns2" placeholder="备用DNS (如: 223.6.6.6)" autocomplete="off">
+                    <input type="text" id="dns3" placeholder="第三DNS (如: 119.29.29.29)" autocomplete="off">
+                </div>
+                <div class="info-text">常用DNS: 阿里(223.5.5.5,223.6.6.6) 腾讯(119.29.29.29) 谷歌(8.8.8.8,8.8.4.4)</div>
+            </div>
+            <button class="btn btn-primary" onclick="changeIP()">应用静态IP配置</button>
+        </div>
+    </div>
+    
+    <!-- 单独修改DNS -->
+    <div class="card">
+        <div class="card-header">🔧 单独修改DNS</div>
+        <div class="card-body">
+            <div class="current-info" id="current_dns_info">
+                加载中...
+            </div>
+            <div class="form-group">
+                <label>DNS服务器</label>
+                <div class="dns-group">
+                    <input type="text" id="dns1_only" placeholder="首选DNS" autocomplete="off">
+                    <input type="text" id="dns2_only" placeholder="备用DNS" autocomplete="off">
+                    <input type="text" id="dns3_only" placeholder="第三DNS" autocomplete="off">
+                </div>
+            </div>
+            <button class="btn btn-primary" onclick="changeDNSOnly()">仅修改DNS</button>
+        </div>
+    </div>
+    
+    <!-- 2. 重启/关机 - 使用reboot和poweroff命令 -->
+    <div class="card">
+        <div class="card-header">🔧 系统控制</div>
+        <div class="card-body">
+            <div class="btn-group">
+                <button class="btn btn-warning" onclick="reboot()">🔄 立即重启 (reboot)</button>
+                <button class="btn btn-danger" onclick="shutdown()">⏻ 立即关机 (poweroff)</button>
+            </div>
+            <div class="command-note">
+                💡 使用标准OpenWRT命令：<br>
+                • 重启: <code>reboot</code><br>
+                • 关机: <code>poweroff</code> 或 <code>halt</code>
+            </div>
+        </div>
+    </div>
+    
+    <!-- 3. 更改密码 -->
+    <div class="card">
+        <div class="card-header">🔒 更改密码</div>
+        <div class="card-body">
+            <div class="form-group">
+                <label>用户名</label>
+                <input type="text" id="username" value="root" readonly style="background:#f5f5f5">
+            </div>
+            <div class="form-group">
+                <label>新密码</label>
+                <input type="password" id="password" placeholder="输入新密码" autocomplete="off">
+            </div>
+            <div class="form-group">
+                <label>确认密码</label>
+                <input type="password" id="confirm_password" placeholder="再次输入新密码" autocomplete="off">
+            </div>
+            <button class="btn btn-success" onclick="changePassword()">修改密码</button>
+        </div>
+    </div>
+    
+    <!-- 4. 退出 -->
+    <div class="card">
+        <div class="card-header">🚪 退出系统</div>
+        <div class="card-body">
+            <button class="btn btn-danger" onclick="logout()">退出登录</button>
+        </div>
+    </div>
+</div>
+
+<div id="loading" class="loading">
+    <div class="spinner"></div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    getCurrentInfo();
+});
+
+function getCurrentInfo() {
+    fetch('<%=url("admin/backstageplanning/api")%>?action=get_status')
+        .then(response => response.json())
+        .then(data => {
+            if (data.success) {
+                document.getElementById('current_ip_info').innerHTML = `
+                    <p><strong>当前配置:</strong> <span class="static-badge">静态IP</span></p>
+                    <p><strong>IP地址:</strong> ${data.current_ip || '未设置'}</p>
+                    <p><strong>子网掩码:</strong> ${data.current_mask || '未设置'}</p>
+                    <p><strong>网关:</strong> ${data.current_gateway || '未设置'}</p>
+                    <p><strong>设备:</strong> ${data.device || 'eth0'}</p>
+                    <p><strong>主机名:</strong> ${data.hostname || 'OpenWRT'}</p>
+                `;
+                
+                var dnsText = '';
+                if (data.dns1) dnsText += data.dns1;
+                if (data.dns2) dnsText += ', ' + data.dns2;
+                if (data.dns3) dnsText += ', ' + data.dns3;
+                if (!dnsText) dnsText = '未设置';
+                
+                document.getElementById('current_dns_info').innerHTML = `
+                    <p><strong>当前DNS:</strong> ${dnsText}</p>
+                    <p class="info-text">DNS配置在 /etc/config/network 的 interface lan 段中</p>
+                `;
+                
+                if (data.current_ip) document.getElementById('new_ip').value = data.current_ip;
+                if (data.current_mask) document.getElementById('netmask').value = data.current_mask;
+                if (data.current_gateway) document.getElementById('gateway').value = data.current_gateway;
+                if (data.dns1) {
+                    document.getElementById('dns1').value = data.dns1;
+                    document.getElementById('dns1_only').value = data.dns1;
+                }
+                if (data.dns2) {
+                    document.getElementById('dns2').value = data.dns2;
+                    document.getElementById('dns2_only').value = data.dns2;
+                }
+                if (data.dns3) {
+                    document.getElementById('dns3').value = data.dns3;
+                    document.getElementById('dns3_only').value = data.dns3;
+                }
+            }
+        })
+        .catch(error => {
+            showMessage('获取信息失败: ' + error, 'error');
+        });
+}
+
+function changeIP() {
+    var ip = document.getElementById('new_ip').value.trim();
+    var netmask = document.getElementById('netmask').value.trim();
+    var gateway = document.getElementById('gateway').value.trim();
+    var dns1 = document.getElementById('dns1').value.trim();
+    var dns2 = document.getElementById('dns2').value.trim();
+    var dns3 = document.getElementById('dns3').value.trim();
+    
+    if (!ip) {
+        showMessage('请输入IP地址', 'error');
+        return;
+    }
+    
+    var ipPattern = /^(\d{1,3}\.){3}\d{1,3}$/;
+    if (!ipPattern.test(ip)) {
+        showMessage('IP地址格式不正确', 'error');
+        return;
+    }
+    
+    if (dns1 && !ipPattern.test(dns1)) {
+        showMessage('DNS格式不正确', 'error');
+        return;
+    }
+    
+    var msg = '确定要修改静态IP配置吗？\n\n';
+    msg += 'IP地址: ' + ip + '\n';
+    msg += '子网掩码: ' + netmask + '\n';
+    if (gateway) msg += '网关: ' + gateway + '\n';
+    msg += 'DNS: ';
+    if (dns1) msg += dns1;
+    if (dns2) msg += ', ' + dns2;
+    if (dns3) msg += ', ' + dns3;
+    msg += '\n\n⚠️ 注意：修改后需要重新登录！';
+    
+    if (confirm(msg)) {
+        showLoading(true);
+        
+        var params = new URLSearchParams();
+        params.append('action', 'change_ip');
+        params.append('ip', ip);
+        params.append('netmask', netmask);
+        params.append('gateway', gateway);
+        params.append('dns1', dns1);
+        params.append('dns2', dns2);
+        params.append('dns3', dns3);
+        
+        fetch('<%=url("admin/backstageplanning/api")%>', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: params.toString()
+        })
+        .then(response => response.json())
+        .then(data => {
+            showLoading(false);
+            if (data.success) {
+                showMessage(data.message, 'success');
+                setTimeout(function() {
+                    window.location.href = 'http://' + ip + '/cgi-bin/luci';
+                }, 3000);
+            } else {
+                showMessage('更改失败: ' + data.error, 'error');
+            }
+        })
+        .catch(error => {
+            showLoading(false);
+            showMessage('请求失败: ' + error, 'error');
+        });
+    }
+}
+
+function changeDNSOnly() {
+    var dns1 = document.getElementById('dns1_only').value.trim();
+    var dns2 = document.getElementById('dns2_only').value.trim();
+    var dns3 = document.getElementById('dns3_only').value.trim();
+    
+    if (!dns1) {
+        showMessage('请输入DNS服务器地址', 'error');
+        return;
+    }
+    
+    var ipPattern = /^(\d{1,3}\.){3}\d{1,3}$/;
+    if (!ipPattern.test(dns1)) {
+        showMessage('DNS格式不正确', 'error');
+        return;
+    }
+    
+    var msg = '确定要修改DNS为: ' + dns1;
+    if (dns2) msg += ', ' + dns2;
+    if (dns3) msg += ', ' + dns3;
+    msg += ' 吗？';
+    
+    if (confirm(msg)) {
+        showLoading(true);
+        
+        var params = new URLSearchParams();
+        params.append('action', 'change_dns');
+        params.append('dns1', dns1);
+        params.append('dns2', dns2);
+        params.append('dns3', dns3);
+        
+        fetch('<%=url("admin/backstageplanning/api")%>', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: params.toString()
+        })
+        .then(response => response.json())
+        .then(data => {
+            showLoading(false);
+            if (data.success) {
+                showMessage(data.message, 'success');
+                setTimeout(function() {
+                    location.reload();
+                }, 2000);
+            } else {
+                showMessage('修改失败: ' + data.error, 'error');
+            }
+        })
+        .catch(error => {
+            showLoading(false);
+            showMessage('请求失败: ' + error, 'error');
+        });
+    }
+}
+
+// 立即重启 - 使用reboot命令
+function reboot() {
+    if (confirm('⚠️ 确定要立即重启系统吗？\n\n系统将会立即重启，所有连接将断开。\n\n命令: reboot')) {
+        showLoading(true);
+        
+        var params = new URLSearchParams();
+        params.append('action', 'reboot');
+        
+        fetch('<%=url("admin/backstageplanning/api")%>', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: params.toString()
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.success) {
+                showMessage(data.message, 'info');
+                setTimeout(function() {
+                    window.location.href = '/cgi-bin/luci';
+                }, 3000);
+            } else {
+                showLoading(false);
+                showMessage('重启失败: ' + data.error, 'error');
+            }
+        })
+        .catch(error => {
+            showLoading(false);
+            showMessage('请求失败: ' + error, 'error');
+        });
+    }
+}
+
+// 立即关机 - 使用poweroff命令
+function shutdown() {
+    if (confirm('⚠️ 确定要立即关闭系统吗？\n\n系统将会立即关闭，需要手动开机。\n\n命令: poweroff')) {
+        showLoading(true);
+        
+        var params = new URLSearchParams();
+        params.append('action', 'shutdown');
+        
+        fetch('<%=url("admin/backstageplanning/api")%>', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: params.toString()
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.success) {
+                showMessage(data.message, 'info');
+                setTimeout(function() {
+                    window.location.href = '/cgi-bin/luci';
+                }, 3000);
+            } else {
+                showLoading(false);
+                showMessage('关机失败: ' + data.error, 'error');
+            }
+        })
+        .catch(error => {
+            showLoading(false);
+            showMessage('请求失败: ' + error, 'error');
+        });
+    }
+}
+
+function changePassword() {
+    var password = document.getElementById('password').value;
+    var confirm = document.getElementById('confirm_password').value;
+    
+    if (!password) {
+        showMessage('请输入新密码', 'error');
+        return;
+    }
+    
+    if (password !== confirm) {
+        showMessage('两次输入的密码不一致', 'error');
+        return;
+    }
+    
+    if (password.length < 5) {
+        showMessage('密码长度至少5位', 'error');
+        return;
+    }
+    
+    if (confirm('确定要修改登录密码吗？\n修改后需要重新登录。')) {
+        showLoading(true);
+        
+        var params = new URLSearchParams();
+        params.append('action', 'change_password');
+        params.append('username', document.getElementById('username').value);
+        params.append('password', password);
+        params.append('confirm', confirm);
+        
+        fetch('<%=url("admin/backstageplanning/api")%>', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: params.toString()
+        })
+        .then(response => response.json())
+        .then(data => {
+            showLoading(false);
+            if (data.success) {
+                showMessage(data.message, 'success');
+                setTimeout(function() {
+                    window.location.href = '/cgi-bin/luci';
+                }, 2000);
+            } else {
+                showMessage('修改失败: ' + data.error, 'error');
+            }
+        })
+        .catch(error => {
+            showLoading(false);
+            showMessage('请求失败: ' + error, 'error');
+        });
+    }
+}
+
+function logout() {
+    if (confirm('确定要退出登录吗？')) {
+        window.location.href = '/cgi-bin/luci/logout';
+    }
+}
+
+function showMessage(msg, type) {
+    var messageDiv = document.getElementById('message');
+    messageDiv.innerHTML = msg;
+    messageDiv.className = 'message message-' + type;
+    messageDiv.style.display = 'block';
+    
+    setTimeout(function() {
+        messageDiv.style.display = 'none';
+    }, 5000);
+}
+
+function showLoading(show) {
+    document.getElementById('loading').style.display = show ? 'flex' : 'none';
+}
+</script>
+
+<%+footer%>
