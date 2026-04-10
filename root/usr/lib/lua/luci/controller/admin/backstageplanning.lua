@@ -1,12 +1,16 @@
 module("luci.controller.admin.backstageplanning", package.seeall)
 
 function index()
+    -- 创建左侧菜单项，使用中文翻译
     local page = entry({"admin", "backstageplanning"}, 
                        template("admin_backstageplanning/index"), 
-                       _("后台规划"), 80)
+                       _("快捷工具"),  -- 会自动翻译为中文
+                       45)
+    
     page.dependent = false
     page.acl_depends = { "luci-admin-full" }
     
+    -- API接口
     entry({"admin", "backstageplanning", "api"}, 
           call("action_api"), nil)
 end
@@ -25,12 +29,24 @@ function action_api()
         result = change_password()
     elseif action == "get_status" then
         result = get_status()
-    elseif action == "change_dns" then
-        result = change_dns()
     end
     
     luci.http.prepare_content("application/json")
     luci.http.write_json(result)
+end
+
+-- 动态获取LAN接口名称
+function get_lan_iface()
+    local cmd = 'grep -A5 "config interface \'lan\'" /etc/config/network | grep "option device" | awk \'{print $3}\' | tr -d "\'"\'"\''
+    local iface = luci.sys.exec(cmd):gsub("%s+", "")
+    if iface ~= "" and luci.sys.call("ip link show " .. iface .. " >/dev/null 2>&1") == 0 then
+        return iface
+    end
+    iface = luci.sys.exec("ip route | grep default | awk '{print $5}' | head -1"):gsub("%s+", "")
+    if iface ~= "" then
+        return iface
+    end
+    return "eth0"
 end
 
 function change_ip()
@@ -39,49 +55,48 @@ function change_ip()
     local gateway = luci.http.formvalue("gateway")
     local dns1 = luci.http.formvalue("dns1")
     local dns2 = luci.http.formvalue("dns2")
-    local dns3 = luci.http.formvalue("dns3")
     
     if not ip or ip == "" then
-        return { success = false, error = "IP地址不能为空" }
+        return { success = false, error = _("Password cannot be empty") }
     end
     
     if not ip:match("^(%d{1,3}%.){3}%d{1,3}$") then
-        return { success = false, error = "IP地址格式错误" }
+        return { success = false, error = _("Invalid IP address format") }
     end
     
     luci.sys.exec("cp /etc/config/network /etc/config/network.bak")
     
     local network_config = "/etc/config/network"
     
-    local cmd = string.format([[
-        sed -i "/config interface 'lan'/,/option ipaddr/ s/option ipaddr '.*'/option ipaddr '%s'/" %s
-    ]], ip, network_config)
-    luci.sys.exec(cmd)
+    -- 修改IP
+    luci.sys.exec(string.format([[
+        sed -i "/option ipaddr/s/.*/option ipaddr '%s'/" %s
+    ]], ip, network_config))
     
+    -- 修改子网掩码
     if netmask and netmask ~= "" then
-        cmd = string.format([[
-            sed -i "/config interface 'lan'/,/option netmask/ s/option netmask '.*'/option netmask '%s'/" %s
-        ]], netmask, network_config)
-        luci.sys.exec(cmd)
+        luci.sys.exec(string.format([[
+            sed -i "/option netmask/s/.*/option netmask '%s'/" %s
+        ]], netmask, network_config))
     end
     
+    -- 修改网关
     if gateway and gateway ~= "" then
-        local has_gateway = luci.sys.exec(string.format("grep -c 'option gateway' %s", network_config))
-        if tonumber(has_gateway) > 0 then
-            cmd = string.format([[
-                sed -i "/config interface 'lan'/,/option gateway/ s/option gateway '.*'/option gateway '%s'/" %s
-            ]], gateway, network_config)
+        if tonumber(luci.sys.exec("grep -c 'option gateway' " .. network_config)) > 0 then
+            luci.sys.exec(string.format([[
+                sed -i "/option gateway/s/.*/option gateway '%s'/" %s
+            ]], gateway, network_config))
         else
-            cmd = string.format([[
+            luci.sys.exec(string.format([[
                 sed -i "/option ipaddr '%s'/a\\\toption gateway '%s'" %s
-            ]], ip, gateway, network_config)
+            ]], ip, gateway, network_config))
         end
-        luci.sys.exec(cmd)
     end
     
+    -- 修改DNS
     if dns1 and dns1 ~= "" then
         luci.sys.exec(string.format([[
-            sed -i "/config interface 'lan'/,/list dns/ d" %s
+            sed -i "/list dns/d" %s
         ]], network_config))
         
         luci.sys.exec(string.format([[
@@ -93,81 +108,21 @@ function change_ip()
                 sed -i "/list dns '%s'/a\\\tlist dns '%s'" %s
             ]], dns1, dns2, network_config))
         end
-        
-        if dns3 and dns3 ~= "" then
-            luci.sys.exec(string.format([[
-                sed -i "/list dns '%s'/a\\\tlist dns '%s'" %s
-            ]], dns2 or dns1, dns3, network_config))
-        end
     end
     
     luci.sys.exec("/etc/init.d/network restart")
     
-    return { success = true, message = "静态IP配置已更改，请重新登录", new_ip = ip }
+    return { success = true, message = _("IP configuration changed, please login again"), new_ip = ip }
 end
 
-function change_dns()
-    local dns1 = luci.http.formvalue("dns1")
-    local dns2 = luci.http.formvalue("dns2")
-    local dns3 = luci.http.formvalue("dns3")
-    
-    if not dns1 or dns1 == "" then
-        return { success = false, error = "至少需要一个DNS服务器" }
-    end
-    
-    local network_config = "/etc/config/network"
-    
-    luci.sys.exec(string.format([[
-        sed -i "/config interface 'lan'/,/list dns/ d" %s
-    ]], network_config))
-    
-    local gateway_line = luci.sys.exec(string.format([[
-        grep -n "option gateway" %s | head -1 | cut -d: -f1
-    ]], network_config))
-    gateway_line = gateway_line:gsub("%s+", "")
-    
-    if gateway_line and gateway_line ~= "" then
-        luci.sys.exec(string.format([[
-            sed -i "%s a\\\tlist dns '%s'" %s
-        ]], gateway_line, dns1, network_config))
-    else
-        local ipaddr_line = luci.sys.exec(string.format([[
-            grep -n "option ipaddr" %s | head -1 | cut -d: -f1
-        ]], network_config))
-        ipaddr_line = ipaddr_line:gsub("%s+", "")
-        luci.sys.exec(string.format([[
-            sed -i "%s a\\\tlist dns '%s'" %s
-        ]], ipaddr_line, dns1, network_config))
-    end
-    
-    if dns2 and dns2 ~= "" then
-        luci.sys.exec(string.format([[
-            sed -i "/list dns '%s'/a\\\tlist dns '%s'" %s
-        ]], dns1, dns2, network_config))
-    end
-    
-    if dns3 and dns3 ~= "" then
-        local last_dns = dns2 or dns1
-        luci.sys.exec(string.format([[
-            sed -i "/list dns '%s'/a\\\tlist dns '%s'" %s
-        ]], last_dns, dns3, network_config))
-    end
-    
-    luci.sys.exec("/etc/init.d/network restart")
-    
-    return { success = true, message = "DNS已修改成功" }
-end
-
--- 立即重启 - 使用reboot命令
 function do_reboot()
     luci.sys.exec("(sleep 1; reboot) &")
-    return { success = true, message = "系统正在重启..." }
+    return { success = true, message = _("System is rebooting...") }
 end
 
--- 立即关机 - 使用poweroff命令
 function do_shutdown()
     luci.sys.exec("(sleep 1; poweroff) &")
-    return { success = true, message = "系统正在关机..." }
+    return { success = true, message = _("System is shutting down...") }
 end
 
 function change_password()
@@ -176,15 +131,15 @@ function change_password()
     local confirm = luci.http.formvalue("confirm")
     
     if not password or password == "" then
-        return { success = false, error = "密码不能为空" }
+        return { success = false, error = _("Password cannot be empty") }
     end
     
     if password ~= confirm then
-        return { success = false, error = "两次输入的密码不一致" }
+        return { success = false, error = _("Passwords do not match") }
     end
     
     if #password < 5 then
-        return { success = false, error = "密码长度至少5位" }
+        return { success = false, error = _("Password must be at least 5 characters") }
     end
     
     local cmd = string.format('echo "%s:%s" | chpasswd', username, password)
@@ -194,47 +149,28 @@ function change_password()
         return { success = false, error = "密码修改失败: " .. result }
     end
     
-    return { success = true, message = "密码修改成功，请重新登录" }
+    return { success = true, message = _("Password changed successfully, please login again") }
 end
 
 function get_status()
-    local network_config = "/etc/config/network"
+    local iface = get_lan_iface()
     
-    local current_ip = luci.sys.exec("ifconfig br-lan 2>/dev/null | grep 'inet addr' | awk '{print $2}' | cut -d: -f2")
-    if current_ip == "" then
-        current_ip = luci.sys.exec("ip addr show br-lan 2>/dev/null | grep 'inet ' | awk '{print $2}' | cut -d/ -f1")
-    end
+    local current_ip = luci.sys.exec("ip -4 addr show " .. iface .. " 2>/dev/null | grep 'inet ' | awk '{print $2}' | cut -d/ -f1")
     current_ip = current_ip:gsub("%s+", "")
     
-    local current_mask = luci.sys.exec("ifconfig br-lan 2>/dev/null | grep 'inet addr' | awk '{print $4}' | cut -d: -f2")
-    if current_mask == "" then
-        current_mask = luci.sys.exec("ip addr show br-lan 2>/dev/null | grep 'inet ' | awk '{print $2}' | cut -d/ -f2")
-        if current_mask == "24" then current_mask = "255.255.255.0"
-        elseif current_mask == "16" then current_mask = "255.255.0.0"
-        elseif current_mask == "8" then current_mask = "255.0.0.0"
-        end
-    end
+    local current_mask = luci.sys.exec("grep -A5 'config interface' /etc/config/network | grep 'option netmask' | awk '{print $3}' | tr -d \"'\"")
     current_mask = current_mask:gsub("%s+", "")
     
     local current_gateway = luci.sys.exec("ip route | grep default | awk '{print $3}'")
     current_gateway = current_gateway:gsub("%s+", "")
     
     local dns_list = {}
-    local dns_lines = luci.sys.exec(string.format([[
-        sed -n "/config interface 'lan'/,/^config/ p" %s | grep "list dns" | awk '{print $3}' | tr -d "'"
-    ]], network_config))
-    
+    local dns_lines = luci.sys.exec("grep 'list dns' /etc/config/network | awk '{print $3}' | tr -d \"'\"")
     for line in dns_lines:gmatch("[^\n]+") do
         if line ~= "" then
             table.insert(dns_list, line:gsub("%s+", ""))
         end
     end
-    
-    local hostname = luci.sys.exec("cat /proc/sys/kernel/hostname")
-    hostname = hostname:gsub("%s+", "")
-    
-    local device = luci.sys.exec("grep -A1 'config interface' /etc/config/network | grep 'option device' | head -1 | awk '{print $3}' | tr -d \"'\"")
-    device = device:gsub("%s+", "")
     
     return {
         success = true,
@@ -243,8 +179,6 @@ function get_status()
         current_gateway = current_gateway,
         dns1 = dns_list[1] or "",
         dns2 = dns_list[2] or "",
-        dns3 = dns_list[3] or "",
-        hostname = hostname,
-        device = device
+        iface = iface
     }
 end

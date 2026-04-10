@@ -13,6 +13,7 @@ function action_run()
     local name = luci.http.formvalue("name")
     
     if cmd and name then
+        -- 安全检查
         local safe_cmd = cmd:gsub("[;|&`$<>]", "")
         local output = luci.sys.exec(safe_cmd .. " 2>&1")
         
