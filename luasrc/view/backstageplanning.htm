@@ -1,0 +1,48 @@
+<%+header%>
+<h1><%:后台规划 - LAN 口设置%></h1>
+<form method="post">
+    <div class="cbi-section">
+        <div class="cbi-section-node">
+            <div class="cbi-value">
+                <label class="cbi-value-title"><%:协议%></label>
+                <div class="cbi-value-field">
+                    <select name="proto" id="proto">
+                        <option value="dhcp"<% if proto == "dhcp" then %> selected="selected"<% end %>>DHCP客户端</option>
+                        <option value="static"<% if proto == "static" then %> selected="selected"<% end %>>静态地址</option>
+                    </select>
+                </div>
+            </div>
+            <div id="static_fields"<%= (proto == "static") and "" or ' style="display:none"' %>>
+                <div class="cbi-value">
+                    <label class="cbi-value-title"><%:IPv4 地址%></label>
+                    <div class="cbi-value-field"><input type="text" name="ip" value="<%=ip%>"></div>
+                </div>
+                <div class="cbi-value">
+                    <label class="cbi-value-title"><%:子网掩码%></label>
+                    <div class="cbi-value-field"><input type="text" name="mask" value="<%=mask%>"></div>
+                </div>
+                <div class="cbi-value">
+                    <label class="cbi-value-title"><%:网关%></label>
+                    <div class="cbi-value-field"><input type="text" name="gw" value="<%=gw%>"></div>
+                </div>
+                <div class="cbi-value">
+                    <label class="cbi-value-title"><%:DNS 服务器%></label>
+                    <div class="cbi-value-field"><input type="text" name="dns" value="<%=dns%>"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="cbi-page-actions">
+        <input type="submit" name="save" value="<%:保存并应用%>" class="cbi-button cbi-button-apply">
+    </div>
+</form>
+<script>
+    var protoSelect = document.getElementById('proto');
+    var staticDiv = document.getElementById('static_fields');
+    if (protoSelect && staticDiv) {
+        protoSelect.onchange = function() {
+            staticDiv.style.display = this.value === 'static' ? 'block' : 'none';
+        };
+    }
+</script>
+<%+footer%>

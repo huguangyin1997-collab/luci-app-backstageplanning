@@ -1,0 +1,312 @@
+#!/bin/sh
+
+# ========== 环境修复 ==========
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+
+# ========== 颜色定义 ==========
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+WHITE='\033[1;37m'
+GRAY='\033[0;37m'
+PINK='\033[1;35m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+MAIN_COLOR="$CYAN"
+ACCENT_COLOR="$PINK"
+INFO_COLOR="$BLUE"
+
+if [ ! -t 0 ]; then
+    exit 0
+fi
+
+get_hostname() { hostname 2>/dev/null || echo "OpenWrt"; }
+
+get_current_ip() {
+    local ip=$(uci -q get network.lan.ipaddr)
+    [ -n "$ip" ] && echo "$ip" && return
+    local iface=$(uci -q get network.lan.ifname)
+    [ -z "$iface" ] && iface="br-lan"
+    ip=$(ip -4 addr show dev "$iface" 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
+    echo "${ip:-未获取到}"
+}
+
+get_current_mask() {
+    local mask=$(uci -q get network.lan.netmask)
+    [ -n "$mask" ] && echo "$mask" && return
+    local iface=$(uci -q get network.lan.ifname)
+    [ -z "$iface" ] && iface="br-lan"
+    local cidr=$(ip -4 addr show dev "$iface" 2>/dev/null | grep -oE 'inet [0-9.]+/[0-9]+' | head -1 | cut -d'/' -f2)
+    case "$cidr" in
+        8) echo "255.0.0.0" ;;
+        16) echo "255.255.0.0" ;;
+        24) echo "255.255.255.0" ;;
+        *) echo "255.255.255.0" ;;
+    esac
+}
+
+get_current_gw() {
+    local gw=$(uci -q get network.lan.gateway)
+    [ -n "$gw" ] && echo "$gw" && return
+    local iface=$(uci -q get network.lan.ifname)
+    [ -z "$iface" ] && iface="br-lan"
+    gw=$(ip route show default 2>/dev/null | grep "dev $iface" | awk '{print $3}' | head -1)
+    echo "${gw:-未获取到}"
+}
+
+get_current_dns() {
+    local dns=$(uci -q get network.lan.dns | tr '\n' ' ' | sed 's/ $//')
+    if [ -n "$dns" ]; then
+        echo "$dns" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | tr '\n' ' ' | sed 's/ $//'
+        return
+    fi
+    for f in /tmp/resolv.conf /tmp/resolv.conf.d/resolv.conf.auto; do
+        if [ -f "$f" ]; then
+            dns=$(grep -E '^nameserver' "$f" 2>/dev/null | awk '{print $2}' | grep -v '127.0.0.1' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | tr '\n' ' ' | sed 's/ $//')
+            [ -n "$dns" ] && break
+        fi
+    done
+    echo "${dns:-未获取到}"
+}
+
+get_current_broadcast() {
+    # 1. 尝试从 UCI 读取（手动设置）
+    local bc=$(uci -q get network.lan.broadcast)
+    if [ -n "$bc" ]; then
+        echo "$bc"
+        return
+    fi
+
+    # 2. 尝试从运行中的接口获取
+    local iface=$(uci -q get network.lan.ifname)
+    [ -z "$iface" ] && iface="br-lan"
+    bc=$(ip -4 addr show dev "$iface" 2>/dev/null | grep -oE 'brd [0-9.]+' | head -1 | cut -d' ' -f2)
+
+    # 3. 兜底：从 IP 和掩码计算
+    if [ -z "$bc" ]; then
+        local ip=$(get_current_ip)
+        local mask=$(get_current_mask)
+
+        if [ "$ip" != "未获取到" ] && [ "$mask" != "未获取到" ] && [ -n "$ip" ] && [ -n "$mask" ]; then
+            # 使用子 shell 避免 IFS 污染
+            bc=$(
+                IFS=.
+                set -- $ip
+                local i1=$1 i2=$2 i3=$3 i4=$4
+                set -- $mask
+                local m1=$1 m2=$2 m3=$3 m4=$4
+                printf "%d.%d.%d.%d" \
+                    $((i1 | (255 - m1))) \
+                    $((i2 | (255 - m2))) \
+                    $((i3 | (255 - m3))) \
+                    $((i4 | (255 - m4)))
+            )
+        else
+            bc=""
+        fi
+    fi
+
+    # 最终输出
+    [ -z "$bc" ] && echo "未获取到" || echo "$bc"
+}
+
+get_current_time() { date +"%Y-%m-%d %H:%M:%S" 2>/dev/null || echo "未知时间"; }
+trim() { printf '%s' "$1" | awk '{gsub(/^[ \t]+|[ \t]+$/,""); print}'; }
+pause() { printf "\n${YELLOW}%s${NC}" "${1:-按回车键继续...}"; read -r dummy; clear; }
+
+ask_yes_no() {
+    while true; do
+        printf "%b" "$1"
+        read -r answer
+        answer=$(trim "$answer")
+        case "$answer" in
+            y|Y) return 0 ;;
+            n|N|q|Q) return 1 ;;
+            *) printf "${RED}请输入 y 或 n (或 q 取消)。${NC}\n" ;;
+        esac
+    done
+}
+
+validate_ip() {
+    ip=$(printf '%s' "$1" | tr -d '[:space:]')
+    case "$ip" in ''|*[!0-9.]*|*.*.*.*.*|*.) return 1 ;; esac
+    old_ifs=$IFS; IFS='.'; set -- $ip; IFS=$old_ifs
+    [ $# -eq 4 ] || return 1
+    for seg in "$@"; do
+        case "$seg" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$seg" -ge 0 ] 2>/dev/null || return 1
+        [ "$seg" -le 255 ] || return 1
+    done
+    return 0
+}
+
+calc_broadcast() {
+    local ip=$1 mask=$2
+    (
+        IFS=.
+        set -- $ip
+        local i1=$1 i2=$2 i3=$3 i4=$4
+        set -- $mask
+        local m1=$1 m2=$2 m3=$3 m4=$4
+        printf "%d.%d.%d.%d" \
+            $((i1 | (255 - m1))) \
+            $((i2 | (255 - m2))) \
+            $((i3 | (255 - m3))) \
+            $((i4 | (255 - m4)))
+    )
+}
+
+draw_header() {
+    clear
+    echo -e "${MAIN_COLOR}╭──────────────────────────────────────────────────╮${NC}"
+    echo -e "${MAIN_COLOR}│${NC}  ${BOLD}${ACCENT_COLOR}🎤 Miku's Backstage Planning 初音未来后台规划${NC}          ${MAIN_COLOR}│${NC}"
+    echo -e "${MAIN_COLOR}├──────────────────────────────────────────────────┤${NC}"
+    printf "${MAIN_COLOR}│${NC}  ${GRAY}主机名:${NC} ${WHITE}%-15s${NC}  ${GRAY}时间:${NC} ${WHITE}%-19s${NC} ${MAIN_COLOR}│${NC}\n" "$(get_hostname)" "$(get_current_time)"
+    printf "${MAIN_COLOR}│${NC}  ${GRAY}LAN IP:${NC} ${GREEN}%-34s${NC} ${MAIN_COLOR}│${NC}\n" "$(get_current_ip)"
+    echo -e "${MAIN_COLOR}├──────────────────────────────────────────────────┤${NC}"
+}
+
+draw_menu() {
+    echo -e "${MAIN_COLOR}│${NC}  ${ACCENT_COLOR}🔧 1)${NC} 修改 LAN 口参数（IP/掩码/网关/DNS/广播）${MAIN_COLOR}│${NC}"
+    echo -e "${MAIN_COLOR}│${NC}  ${ACCENT_COLOR}🔄 2)${NC} 重启设备                                  ${MAIN_COLOR}│${NC}"
+    echo -e "${MAIN_COLOR}│${NC}  ${ACCENT_COLOR}🎤 q)${NC} 退出                                      ${MAIN_COLOR}│${NC}"
+    echo -e "${MAIN_COLOR}╰──────────────────────────────────────────────────╯${NC}"
+    echo ""
+}
+
+change_ip() {
+    echo ""
+    echo -e "${INFO_COLOR}╭──────────────────────────────────────────────────╮${NC}"
+    echo -e "${INFO_COLOR}│${NC}  ${BOLD}🔧 修改 LAN 口参数${NC}                                      ${INFO_COLOR}│${NC}"
+    echo -e "${INFO_COLOR}├──────────────────────────────────────────────────┤${NC}"
+
+    cur_ip=$(get_current_ip)
+    cur_mask=$(get_current_mask)
+    cur_gw=$(get_current_gw)
+    cur_dns=$(get_current_dns)
+    cur_bc=$(get_current_broadcast)
+
+    printf "${INFO_COLOR}│${NC} 当前 IP:     ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$cur_ip"
+    printf "${INFO_COLOR}│${NC} 当前掩码:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$cur_mask"
+    printf "${INFO_COLOR}│${NC} 当前网关:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$cur_gw"
+    printf "${INFO_COLOR}│${NC} 当前 DNS:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$cur_dns"
+    printf "${INFO_COLOR}│${NC} 当前广播:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$cur_bc"
+    echo -e "${INFO_COLOR}│${NC}                                                  ${INFO_COLOR}│${NC}"
+
+    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新 IP 地址 [${cur_ip}]:${NC} "
+    read -r new_ip
+    new_ip=$(trim "$new_ip")
+    [ -z "$new_ip" ] && new_ip="$cur_ip"
+
+    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新子网掩码 [${cur_mask}]:${NC} "
+    read -r new_mask
+    new_mask=$(trim "$new_mask")
+    [ -z "$new_mask" ] && new_mask="$cur_mask"
+
+    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新网关 [${cur_gw}]:${NC} "
+    read -r new_gw
+    new_gw=$(trim "$new_gw")
+    [ -z "$new_gw" ] && new_gw="$cur_gw"
+
+    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新 DNS 服务器（空格分隔） [${cur_dns}]:${NC} "
+    read -r new_dns_raw
+    new_dns_raw=$(trim "$new_dns_raw")
+    [ -z "$new_dns_raw" ] && new_dns_raw="$cur_dns"
+
+    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新广播地址（留空自动计算） [${cur_bc:-未设置}]:${NC} "
+    read -r new_bc
+    new_bc=$(trim "$new_bc")
+    if [ -z "$new_bc" ]; then
+        if [ "$new_ip" != "$cur_ip" ] || [ "$new_mask" != "$cur_mask" ]; then
+            new_bc=$(calc_broadcast "$new_ip" "$new_mask")
+        else
+            new_bc="$cur_bc"
+        fi
+    elif ! validate_ip "$new_bc"; then
+        echo -e "${INFO_COLOR}│${NC} ${RED}广播地址格式错误，将自动计算${NC}                         ${INFO_COLOR}│${NC}"
+        new_bc=$(calc_broadcast "$new_ip" "$new_mask")
+    fi
+
+    echo -e "${INFO_COLOR}├──────────────────────────────────────────────────┤${NC}"
+    echo -e "${INFO_COLOR}│${NC} 将修改为：${NC}                                                  ${INFO_COLOR}│${NC}"
+    printf "${INFO_COLOR}│${NC}   IP:     ${WHITE}%-36s${NC} ${INFO_COLOR}│${NC}\n" "$new_ip"
+    printf "${INFO_COLOR}│${NC}   掩码:   ${WHITE}%-36s${NC} ${INFO_COLOR}│${NC}\n" "$new_mask"
+    printf "${INFO_COLOR}│${NC}   网关:   ${WHITE}%-36s${NC} ${INFO_COLOR}│${NC}\n" "$new_gw"
+    printf "${INFO_COLOR}│${NC}   DNS:    ${WHITE}%-36s${NC} ${INFO_COLOR}│${NC}\n" "$new_dns_raw"
+    printf "${INFO_COLOR}│${NC}   广播:   ${WHITE}%-36s${NC} ${INFO_COLOR}│${NC}\n" "$new_bc"
+
+    if ! ask_yes_no "${INFO_COLOR}│${NC} ${YELLOW}确认修改？ (y/n):${NC} "; then
+        echo -e "${INFO_COLOR}│${NC} ${GRAY}已取消${NC}                                             ${INFO_COLOR}│${NC}"
+        echo -e "${INFO_COLOR}╰──────────────────────────────────────────────────╯${NC}"
+        pause "按回车返回..."
+        return
+    fi
+
+    uci set network.lan.proto='static'
+    uci set network.lan.ipaddr="$new_ip"
+    uci set network.lan.netmask="$new_mask"
+    uci set network.lan.gateway="$new_gw"
+    uci set network.lan.broadcast="$new_bc"
+    uci set network.lan.peerdns='0'
+    uci set network.lan.delegate='0'
+
+    uci delete network.lan.dns 2>/dev/null
+    if [ -n "$new_dns_raw" ] && [ "$new_dns_raw" != "未获取到" ]; then
+        for dns in $new_dns_raw; do
+            uci add_list network.lan.dns="$dns"
+        done
+    fi
+
+    uci commit network
+    
+    echo -e "${INFO_COLOR}├──────────────────────────────────────────────────┤${NC}"
+    echo -e "${INFO_COLOR}│${NC} ${GREEN}✓ 配置已保存，3秒后重启设备...${NC}                         ${INFO_COLOR}│${NC}"
+    echo -e "${INFO_COLOR}╰──────────────────────────────────────────────────╯${NC}"
+    
+    sleep 3
+    reboot
+}
+
+reboot_device() {
+    echo ""
+    echo -e "${RED}╭──────────────────────────────────────────────────╮${NC}"
+    echo -e "${RED}│${NC}  ${BOLD}🔄 重启设备${NC}                                         ${RED}│${NC}"
+    echo -e "${RED}├──────────────────────────────────────────────────┤${NC}"
+    if ask_yes_no "${RED}│${NC}  ${YELLOW}确定要重启 OpenWrt 设备吗？ (y/n):${NC} "; then
+        echo -e "${RED}│${NC}  ${GREEN}系统将在 1 秒后重启...${NC}                           ${RED}│${NC}"
+        echo -e "${RED}╰──────────────────────────────────────────────────╯${NC}"
+        sleep 1
+        reboot
+    else
+        echo -e "${RED}│${NC}  ${GRAY}操作已取消。${NC}                                    ${RED}│${NC}"
+        echo -e "${RED}╰──────────────────────────────────────────────────╯${NC}"
+        pause "按回车键返回菜单..."
+    fi
+}
+
+while true; do
+    draw_header
+    draw_menu
+    printf "%b" "${YELLOW}👉 请选择操作 [1-2, q]: ${NC}"
+    read -r choice
+    choice=$(trim "$choice")
+    case "$choice" in
+        1) change_ip ;;
+        2) reboot_device ;;
+        q|Q) 
+            clear
+            echo -e "${GREEN}╭────────────────────────────────╮${NC}"
+            echo -e "${GREEN}│  👋 感谢使用，再见！            │${NC}"
+            echo -e "${GREEN}╰────────────────────────────────╯${NC}"
+            exit 0
+            ;;
+        *) 
+            clear
+            echo -e "${RED}无效选项，请重新选择。${NC}"
+            pause
+            ;;
+    esac
+done
