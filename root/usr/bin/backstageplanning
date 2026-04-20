@@ -24,95 +24,6 @@ if [ ! -t 0 ]; then
 fi
 
 get_hostname() { hostname 2>/dev/null || echo "OpenWrt"; }
-
-get_current_ip() {
-    local ip=$(uci -q get network.lan.ipaddr)
-    [ -n "$ip" ] && echo "$ip" && return
-    local iface=$(uci -q get network.lan.ifname)
-    [ -z "$iface" ] && iface="br-lan"
-    ip=$(ip -4 addr show dev "$iface" 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
-    echo "${ip:-未获取到}"
-}
-
-get_current_mask() {
-    local mask=$(uci -q get network.lan.netmask)
-    [ -n "$mask" ] && echo "$mask" && return
-    local iface=$(uci -q get network.lan.ifname)
-    [ -z "$iface" ] && iface="br-lan"
-    local cidr=$(ip -4 addr show dev "$iface" 2>/dev/null | grep -oE 'inet [0-9.]+/[0-9]+' | head -1 | cut -d'/' -f2)
-    case "$cidr" in
-        8) echo "255.0.0.0" ;;
-        16) echo "255.255.0.0" ;;
-        24) echo "255.255.255.0" ;;
-        *) echo "255.255.255.0" ;;
-    esac
-}
-
-get_current_gw() {
-    local gw=$(uci -q get network.lan.gateway)
-    [ -n "$gw" ] && echo "$gw" && return
-    local iface=$(uci -q get network.lan.ifname)
-    [ -z "$iface" ] && iface="br-lan"
-    gw=$(ip route show default 2>/dev/null | grep "dev $iface" | awk '{print $3}' | head -1)
-    echo "${gw:-未获取到}"
-}
-
-get_current_dns() {
-    local dns=$(uci -q get network.lan.dns | tr '\n' ' ' | sed 's/ $//')
-    if [ -n "$dns" ]; then
-        echo "$dns" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | tr '\n' ' ' | sed 's/ $//'
-        return
-    fi
-    for f in /tmp/resolv.conf /tmp/resolv.conf.d/resolv.conf.auto; do
-        if [ -f "$f" ]; then
-            dns=$(grep -E '^nameserver' "$f" 2>/dev/null | awk '{print $2}' | grep -v '127.0.0.1' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | tr '\n' ' ' | sed 's/ $//')
-            [ -n "$dns" ] && break
-        fi
-    done
-    echo "${dns:-未获取到}"
-}
-
-get_current_broadcast() {
-    # 1. 尝试从 UCI 读取（手动设置）
-    local bc=$(uci -q get network.lan.broadcast)
-    if [ -n "$bc" ]; then
-        echo "$bc"
-        return
-    fi
-
-    # 2. 尝试从运行中的接口获取
-    local iface=$(uci -q get network.lan.ifname)
-    [ -z "$iface" ] && iface="br-lan"
-    bc=$(ip -4 addr show dev "$iface" 2>/dev/null | grep -oE 'brd [0-9.]+' | head -1 | cut -d' ' -f2)
-
-    # 3. 兜底：从 IP 和掩码计算
-    if [ -z "$bc" ]; then
-        local ip=$(get_current_ip)
-        local mask=$(get_current_mask)
-
-        if [ "$ip" != "未获取到" ] && [ "$mask" != "未获取到" ] && [ -n "$ip" ] && [ -n "$mask" ]; then
-            # 使用子 shell 避免 IFS 污染
-            bc=$(
-                IFS=.
-                set -- $ip
-                local i1=$1 i2=$2 i3=$3 i4=$4
-                set -- $mask
-                local m1=$1 m2=$2 m3=$3 m4=$4
-                printf "%d.%d.%d.%d" \
-                    $((i1 | (255 - m1))) \
-                    $((i2 | (255 - m2))) \
-                    $((i3 | (255 - m3))) \
-                    $((i4 | (255 - m4)))
-            )
-        else
-            bc=""
-        fi
-    fi
-
-    # 最终输出
-    [ -z "$bc" ] && echo "未获取到" || echo "$bc"
-}
-
 get_current_time() { date +"%Y-%m-%d %H:%M:%S" 2>/dev/null || echo "未知时间"; }
 trim() { printf '%s' "$1" | awk '{gsub(/^[ \t]+|[ \t]+$/,""); print}'; }
 pause() { printf "\n${YELLOW}%s${NC}" "${1:-按回车键继续...}"; read -r dummy; clear; }
@@ -159,13 +70,58 @@ calc_broadcast() {
     )
 }
 
+# ========== 直接使用你测试成功的脚本 ==========
+get_current_values() {
+    decode_cidr() {
+        local bits=$1
+        local mask=""
+        for i in 1 2 3 4; do
+            if [ "${bits:-0}" -ge 8 ]; then
+                mask="$mask.255"
+                bits=$((bits - 8))
+            elif [ "${bits:-0}" -gt 0 ]; then
+                mask="$mask.$((256 - 2**(8 - bits)))"
+                bits=0
+            else
+                mask="$mask.0"
+            fi
+        done
+        echo "${mask#.}"
+    }
+
+    STATUS=$(ubus call network.interface.lan status 2>/dev/null)
+
+    IP=$(echo "$STATUS" | jsonfilter -e '@["ipv4-address"][0].address')
+    MASK_BITS=$(echo "$STATUS" | jsonfilter -e '@["ipv4-address"][0].mask')
+    MASK=$(decode_cidr ${MASK_BITS:-24})
+
+    GW=$(echo "$STATUS" | jsonfilter -e '@.route' | grep -oE '"nexthop": "[0-9.]+"' | head -1 | cut -d'"' -f4)
+
+    DNS_A=$(echo "$STATUS" | jsonfilter -e '@["dns-server"][*]')
+    DNS_I=$(echo "$STATUS" | jsonfilter -e '@.inactive["dns-server"][*]')
+    DNS_ALL=$(echo "$DNS_A $DNS_I" | tr " " "\n" | grep -vE "^$|table:" | sort -u | xargs)
+    [ -z "$DNS_ALL" ] && DNS_ALL="$GW"
+
+    DEV=$(echo "$STATUS" | jsonfilter -e '@.l3_device' || echo "br-lan")
+    BCAST=$(ip -4 addr show dev "$DEV" 2>/dev/null | awk '/brd / {print $4}' | head -n 1)
+    PROTO=$(echo "$STATUS" | jsonfilter -e '@.proto')
+
+    CUR_IP="$IP"
+    CUR_MASK="$MASK"
+    CUR_GW="$GW"
+    CUR_DNS="$DNS_ALL"
+    CUR_BCAST="$BCAST"
+    CUR_PROTO="$PROTO"
+}
+
 draw_header() {
+    get_current_values
     clear
     echo -e "${MAIN_COLOR}╭──────────────────────────────────────────────────╮${NC}"
     echo -e "${MAIN_COLOR}│${NC}  ${BOLD}${ACCENT_COLOR}🎤 Miku's Backstage Planning 初音未来后台规划${NC}          ${MAIN_COLOR}│${NC}"
     echo -e "${MAIN_COLOR}├──────────────────────────────────────────────────┤${NC}"
     printf "${MAIN_COLOR}│${NC}  ${GRAY}主机名:${NC} ${WHITE}%-15s${NC}  ${GRAY}时间:${NC} ${WHITE}%-19s${NC} ${MAIN_COLOR}│${NC}\n" "$(get_hostname)" "$(get_current_time)"
-    printf "${MAIN_COLOR}│${NC}  ${GRAY}LAN IP:${NC} ${GREEN}%-34s${NC} ${MAIN_COLOR}│${NC}\n" "$(get_current_ip)"
+    printf "${MAIN_COLOR}│${NC}  ${GRAY}LAN IP:${NC} ${GREEN}%-34s${NC} ${MAIN_COLOR}│${NC}\n" "${CUR_IP:-未获取到}"
     echo -e "${MAIN_COLOR}├──────────────────────────────────────────────────┤${NC}"
 }
 
@@ -178,57 +134,43 @@ draw_menu() {
 }
 
 change_ip() {
+    get_current_values
+    
     echo ""
     echo -e "${INFO_COLOR}╭──────────────────────────────────────────────────╮${NC}"
     echo -e "${INFO_COLOR}│${NC}  ${BOLD}🔧 修改 LAN 口参数${NC}                                      ${INFO_COLOR}│${NC}"
     echo -e "${INFO_COLOR}├──────────────────────────────────────────────────┤${NC}"
-
-    cur_ip=$(get_current_ip)
-    cur_mask=$(get_current_mask)
-    cur_gw=$(get_current_gw)
-    cur_dns=$(get_current_dns)
-    cur_bc=$(get_current_broadcast)
-
-    printf "${INFO_COLOR}│${NC} 当前 IP:     ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$cur_ip"
-    printf "${INFO_COLOR}│${NC} 当前掩码:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$cur_mask"
-    printf "${INFO_COLOR}│${NC} 当前网关:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$cur_gw"
-    printf "${INFO_COLOR}│${NC} 当前 DNS:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$cur_dns"
-    printf "${INFO_COLOR}│${NC} 当前广播:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$cur_bc"
+    printf "${INFO_COLOR}│${NC} 当前 IP:     ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$CUR_IP"
+    printf "${INFO_COLOR}│${NC} 当前掩码:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$CUR_MASK"
+    printf "${INFO_COLOR}│${NC} 当前网关:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$CUR_GW"
+    printf "${INFO_COLOR}│${NC} 当前 DNS:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$CUR_DNS"
+    printf "${INFO_COLOR}│${NC} 当前广播:   ${GREEN}%-32s${NC} ${INFO_COLOR}│${NC}\n" "$CUR_BCAST"
     echo -e "${INFO_COLOR}│${NC}                                                  ${INFO_COLOR}│${NC}"
 
-    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新 IP 地址 [${cur_ip}]:${NC} "
+    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新 IP 地址 [${CUR_IP}]:${NC} "
     read -r new_ip
     new_ip=$(trim "$new_ip")
-    [ -z "$new_ip" ] && new_ip="$cur_ip"
+    [ -z "$new_ip" ] && new_ip="$CUR_IP"
 
-    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新子网掩码 [${cur_mask}]:${NC} "
+    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新子网掩码 [${CUR_MASK}]:${NC} "
     read -r new_mask
     new_mask=$(trim "$new_mask")
-    [ -z "$new_mask" ] && new_mask="$cur_mask"
+    [ -z "$new_mask" ] && new_mask="$CUR_MASK"
 
-    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新网关 [${cur_gw}]:${NC} "
+    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新网关 [${CUR_GW}]:${NC} "
     read -r new_gw
     new_gw=$(trim "$new_gw")
-    [ -z "$new_gw" ] && new_gw="$cur_gw"
+    [ -z "$new_gw" ] && new_gw="$CUR_GW"
 
-    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新 DNS 服务器（空格分隔） [${cur_dns}]:${NC} "
+    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新 DNS 服务器（空格分隔） [${CUR_DNS}]:${NC} "
     read -r new_dns_raw
     new_dns_raw=$(trim "$new_dns_raw")
-    [ -z "$new_dns_raw" ] && new_dns_raw="$cur_dns"
+    [ -z "$new_dns_raw" ] && new_dns_raw="$CUR_DNS"
 
-    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新广播地址（留空自动计算） [${cur_bc:-未设置}]:${NC} "
+    printf "%b" "${INFO_COLOR}│${NC} ${YELLOW}新广播地址（留空自动计算） [${CUR_BCAST}]:${NC} "
     read -r new_bc
     new_bc=$(trim "$new_bc")
-    if [ -z "$new_bc" ]; then
-        if [ "$new_ip" != "$cur_ip" ] || [ "$new_mask" != "$cur_mask" ]; then
-            new_bc=$(calc_broadcast "$new_ip" "$new_mask")
-        else
-            new_bc="$cur_bc"
-        fi
-    elif ! validate_ip "$new_bc"; then
-        echo -e "${INFO_COLOR}│${NC} ${RED}广播地址格式错误，将自动计算${NC}                         ${INFO_COLOR}│${NC}"
-        new_bc=$(calc_broadcast "$new_ip" "$new_mask")
-    fi
+    [ -z "$new_bc" ] && new_bc="$CUR_BCAST"
 
     echo -e "${INFO_COLOR}├──────────────────────────────────────────────────┤${NC}"
     echo -e "${INFO_COLOR}│${NC} 将修改为：${NC}                                                  ${INFO_COLOR}│${NC}"

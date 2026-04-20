@@ -56,93 +56,85 @@ function action_index()
         return
     end
 
-    -- 执行 shell 脚本获取所有数据
-    local shell_script = [[
+    -- 关键修复：使用 UCI 配置判断显示模式，而不是 ubus 运行状态
+    local uci_proto = uci:get("network", "lan", "proto") or "dhcp"
+    local is_static = (uci_proto == "static")
+    
+    local ip = ""
+    local mask = ""
+    local gw = ""
+    local dns = ""
+    local bcast = ""
+    
+    if is_static then
+        -- 静态模式：从 UCI 读取配置
+        ip = uci:get("network", "lan", "ipaddr") or ""
+        mask = uci:get("network", "lan", "netmask") or "255.255.255.0"
+        gw = uci:get("network", "lan", "gateway") or ""
+        bcast = uci:get("network", "lan", "broadcast") or ""
+        
+        -- 获取 DNS
+        local dns_list = uci:get_list("network", "lan", "dns")
+        if type(dns_list) == "table" and #dns_list > 0 then
+            dns = table.concat(dns_list, " ")
+        else
+            local dns_val = uci:get("network", "lan", "dns")
+            if type(dns_val) == "string" and dns_val ~= "" then
+                dns = dns_val
+            end
+        end
+    else
+        -- DHCP 模式：从运行状态获取实际值
+        local shell_script = [[
 STATUS=$(ubus call network.interface.lan status 2>/dev/null)
 IP=$(echo "$STATUS" | jsonfilter -e "@[\"ipv4-address\"][0].address")
 GW=$(echo "$STATUS" | jsonfilter -e "@.route" | grep -oE "\"nexthop\": \"[0-9.]+\"" | head -n 1 | cut -d\" -f4)
-
-# 子网掩码转换
 MASK_BITS=$(echo "$STATUS" | jsonfilter -e "@[\"ipv4-address\"][0].mask")
-case "$MASK_BITS" in
-    8)  MASK="255.0.0.0" ;;
-    16) MASK="255.255.0.0" ;;
-    24) MASK="255.255.255.0" ;;
-    32) MASK="255.255.255.255" ;;
-    *)  MASK="255.255.255.0" ;;
-esac
 
-DNS_A=$(echo "$STATUS" | jsonfilter -e "@[\"dns-server\"]" | tr -d "[],\"")
-DNS_I=$(echo "$STATUS" | jsonfilter -e "@.inactive[\"dns-server\"]" | tr -d "[],\"")
-DNS_ALL=$(echo "$DNS_A $DNS_I" | tr " " "\n" | grep -v "^$" | sort -u | xargs)
+decode_cidr() {
+    local bits=$1; local mask=""
+    for i in 1 2 3 4; do
+        if [ $bits -ge 8 ]; then mask="$mask.255"; bits=$((bits - 8))
+        elif [ $bits -gt 0 ]; then mask="$mask.$((256 - 2**(8 - bits)))"; bits=0
+        else mask="$mask.0"; fi
+    done
+    echo ${mask#.}
+}
+MASK=$(decode_cidr ${MASK_BITS:-24})
+
+DNS_A=$(echo "$STATUS" | jsonfilter -e "@[\"dns-server\"][*]")
+DNS_I=$(echo "$STATUS" | jsonfilter -e "@.inactive[\"dns-server\"][*]")
+DNS_ALL=$(echo "$DNS_A $DNS_I" | tr " " "\n" | grep -vE "^$|table:" | sort -u | xargs)
 [ -z "$DNS_ALL" ] && DNS_ALL="$GW"
 
 DEV=$(echo "$STATUS" | jsonfilter -e "@.l3_device" || echo "br-lan")
 BCAST=$(ip -4 addr show dev "$DEV" | awk "/brd / {print \$4}" | head -n 1)
-PROTO=$(echo "$STATUS" | jsonfilter -e "@.proto")
 
 echo "IP=$IP"
 echo "MASK=$MASK"
 echo "GW=$GW"
 echo "DNS=$DNS_ALL"
 echo "BCAST=$BCAST"
-echo "PROTO=$PROTO"
 ]]
-
-    local result = sys.exec(shell_script)
-    
-    local ip = ""
-    local mask = "255.255.255.0"
-    local gw = ""
-    local dns = ""
-    local bcast = ""
-    local proto = "dhcp"
-    
-    for line in string.gmatch(result, "[^\n]+") do
-        if line:match("^IP=") then
-            ip = line:sub(4)
-        elseif line:match("^MASK=") then
-            mask = line:sub(6)
-        elseif line:match("^GW=") then
-            gw = line:sub(4)
-        elseif line:match("^DNS=") then
-            dns = line:sub(5)
-        elseif line:match("^BCAST=") then
-            bcast = line:sub(7)
-        elseif line:match("^PROTO=") then
-            proto = line:sub(7)
-        end
-    end
-    
-    -- 静态模式从 UCI 覆盖（用户编辑时显示 UCI 中的值）
-    if proto == "static" then
-        local uci_ip = uci:get("network", "lan", "ipaddr")
-        if uci_ip and uci_ip ~= "" then ip = uci_ip end
-        local uci_mask = uci:get("network", "lan", "netmask")
-        if uci_mask and uci_mask ~= "" then mask = uci_mask end
-        local uci_gw = uci:get("network", "lan", "gateway")
-        if uci_gw and uci_gw ~= "" then gw = uci_gw end
-        local uci_bcast = uci:get("network", "lan", "broadcast")
-        if uci_bcast and uci_bcast ~= "" then bcast = uci_bcast end
+        local result = sys.exec(shell_script)
         
-        local dns_list = uci:get_all("network", "lan", "dns")
-        if dns_list and type(dns_list) == "table" and #dns_list > 0 then
-            dns = table.concat(dns_list, " ")
-        else
-            local dns_val = uci:get("network", "lan", "dns")
-            if dns_val and dns_val ~= "" then
-                dns = dns_val
+        for line in string.gmatch(result, "[^\n]+") do
+            if line:match("^IP=") then
+                ip = line:sub(4)
+            elseif line:match("^MASK=") then
+                mask = line:sub(6)
+            elseif line:match("^GW=") then
+                gw = line:sub(4)
+            elseif line:match("^DNS=") then
+                dns = line:sub(5)
+            elseif line:match("^BCAST=") then
+                bcast = line:sub(7)
             end
         end
     end
-    
-    local proto_display = "DHCP客户端"
-    if proto == "static" then
-        proto_display = "静态地址"
-    end
 
     template.render("backstageplanning", {
-        proto = proto_display,
+        is_static = is_static,
         ip = ip,
         mask = mask,
         gw = gw,

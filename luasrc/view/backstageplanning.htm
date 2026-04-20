@@ -7,13 +7,13 @@
                 <label class="cbi-value-title"><%:协议%></label>
                 <div class="cbi-value-field">
                     <select name="proto" id="proto">
-                        <option value="dhcp"<% if proto == "DHCP客户端" then %> selected="selected"<% end %>>DHCP客户端</option>
-                        <option value="static"<% if proto == "静态地址" then %> selected="selected"<% end %>>静态地址</option>
+                        <option value="static"<% if is_static then %> selected="selected"<% end %>>静态地址</option>
+                        <option value="dhcp"<% if not is_static then %> selected="selected"<% end %>>DHCP客户端</option>
                     </select>
                 </div>
             </div>
             
-            <div id="static_fields" style="<%= (proto == "静态地址") and "display:block" or "display:none" %>">
+            <div id="static_fields" style="<%= is_static and "display:block" or "display:none" %>">
                 <div class="cbi-value">
                     <label class="cbi-value-title"><%:IPv4 地址%></label>
                     <div class="cbi-value-field"><input type="text" name="ip" value="<%=ip%>"></div>
@@ -36,7 +36,7 @@
                 </div>
             </div>
             
-            <div id="dhcp_fields" style="<%= (proto == "DHCP客户端") and "display:block" or "display:none" %>">
+            <div id="dhcp_fields" style="<%= not is_static and "display:block" or "display:none" %>">
                 <div class="cbi-value">
                     <label class="cbi-value-title"><%:当前 IPv4 地址%></label>
                     <div class="cbi-value-field"><input type="text" value="<%=ip%>" readonly disabled style="background:#f5f5f5"></div>
